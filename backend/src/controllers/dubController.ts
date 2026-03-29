@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import asyncHandler from "express-async-handler";
-import { UserModel } from "../models/userModel";
+import { findUserById } from "../db/queries/userQueries";
 import { sendMergedVideoEmail } from "../utils/awsSes";
 import {
   validateS3Url,
@@ -9,7 +9,7 @@ import {
   mergeVideoAndAudioFiles,
   deleteS3Object,
   handleS3ProcessingError,
-  deleteDownloadsFolder
+  deleteDownloadsFolder,
 } from "../services/dub/dubProcessingHelpers";
 
 // Interface for the request body
@@ -22,7 +22,11 @@ interface DubRequestBody {
 export const processS3Url = asyncHandler(
   async (req: Request, res: Response) => {
     try {
-      const { s3Url, targetLanguage = 'en', voiceGender = 'female' } = req.body as DubRequestBody;
+      const {
+        s3Url,
+        targetLanguage = "en",
+        voiceGender = "female",
+      } = req.body as DubRequestBody;
 
       // Check if user has minutes left before proceeding
       const reqWithUser = req as any; // Cast to access user property from auth middleware
@@ -34,7 +38,7 @@ export const processS3Url = asyncHandler(
         return; // Exit early to avoid further processing
       }
 
-      const user = await UserModel.findById(reqWithUser.user._id);
+      const user = await findUserById(reqWithUser.user._id);
       if (!user) {
         res.status(404).json({
           success: false,
@@ -43,10 +47,11 @@ export const processS3Url = asyncHandler(
         return; // Exit early to avoid further processing
       }
 
-      if ((user.secondsLeft ?? 0) <= 0) {
+      if ((user.seconds_left ?? 0) <= 0) {
         res.status(403).json({
           success: false,
-          error: "Insufficient seconds: You need to purchase more seconds to continue using this service",
+          error:
+            "Insufficient seconds: You need to purchase more seconds to continue using this service",
         });
         return; // Exit early to avoid further processing
       }
@@ -58,10 +63,17 @@ export const processS3Url = asyncHandler(
       const processedVideoUrl = await processVideo(s3Url);
 
       // Transcribe the video and get word timing data using the S3 URL
-      const { audioFilePath } = await transcribeVideo(s3Url, targetLanguage, voiceGender);
+      const { audioFilePath } = await transcribeVideo(
+        s3Url,
+        targetLanguage,
+        voiceGender,
+      );
 
       // Merge video and audio if both are available
-      const mergedVideoS3Url = await mergeVideoAndAudioFiles(processedVideoUrl, audioFilePath);
+      const mergedVideoS3Url = await mergeVideoAndAudioFiles(
+        processedVideoUrl,
+        audioFilePath,
+      );
 
       // Delete the downloads folder after merging is complete
       deleteDownloadsFolder();
@@ -85,5 +97,5 @@ export const processS3Url = asyncHandler(
     } catch (error: any) {
       handleS3ProcessingError(error, res);
     }
-  }
+  },
 );

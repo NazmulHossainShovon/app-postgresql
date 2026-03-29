@@ -1,45 +1,37 @@
 import { Request, Response } from "express";
-import { TeamModel } from "../../models/teamModel";
 import { getJson, setJson, delKey } from "../../utils/redis";
+import {
+  createTeam as dbCreateTeam,
+  findTeamsByUser,
+  findTeamByTeamIdAndUser,
+  teamExistsByTeamIdAndUser,
+} from "../../db/queries/teamQueries";
 
 export const createTeam = async (req: Request, res: Response) => {
   try {
     const { teamId } = req.body;
-    const userId = (req as any).user?._id; // Extract userId from authenticated user
+    const userId = (req as any).user?._id;
 
-    // Validate input
     if (!teamId) {
       return res.status(400).json({ msg: "Team ID is required" });
     }
-
     if (!userId) {
       return res
         .status(401)
         .json({ msg: "Unauthorized: User not authenticated" });
     }
 
-    // Check if team with this ID already exists for this user
-    const existingTeam = await TeamModel.findOne({ teamId, userId });
-    if (existingTeam) {
+    const exists = await teamExistsByTeamIdAndUser(teamId, userId);
+    if (exists) {
       return res
         .status(409)
         .json({ msg: "Team with this ID already exists for your account" });
     }
 
-    // Create new team with empty members array
-    const newTeamData = {
-      teamId,
-      userId,
-      members: [],
-    };
+    const newTeam = await dbCreateTeam(teamId, userId);
 
-    const newTeam = new TeamModel(newTeamData);
-    const savedTeam = await newTeam.save();
-
-    // Invalidate cached teams for this user
     try {
-      const cacheKey = `timeoff:teams:${userId}`;
-      await delKey(cacheKey);
+      await delKey(`timeoff:teams:${userId}`);
     } catch (err) {
       console.error("Redis del error after createTeam:", err);
     }
@@ -47,9 +39,9 @@ export const createTeam = async (req: Request, res: Response) => {
     res.status(201).json({
       msg: "Team created successfully",
       team: {
-        _id: savedTeam._id,
-        teamId: savedTeam.teamId,
-        userId: savedTeam.userId,
+        _id: newTeam.id,
+        teamId: newTeam.team_id,
+        userId: newTeam.user_id,
       },
     });
   } catch (error) {
@@ -60,8 +52,7 @@ export const createTeam = async (req: Request, res: Response) => {
 
 export const getAllTeams = async (req: Request, res: Response) => {
   try {
-    const userId = (req as any).user?._id; // Extract userId from authenticated user
-
+    const userId = (req as any).user?._id;
     if (!userId) {
       return res
         .status(401)
@@ -71,20 +62,21 @@ export const getAllTeams = async (req: Request, res: Response) => {
     const cacheKey = `timeoff:teams:${userId}`;
     try {
       const cached = await getJson(cacheKey);
-      if (cached) {
-        return res.json(cached);
-      }
+      if (cached) return res.json(cached);
     } catch (err) {
       console.error("Redis get error for getAllTeams:", err);
     }
 
-    const teams = await TeamModel.find({ userId }, { teamId: 1 }); // Return only teams belonging to the user
+    const teams = await findTeamsByUser(userId);
+    const shaped = teams.map((t) => ({ _id: t.id, teamId: t.team_id }));
+
     try {
-      await setJson(cacheKey, teams, 300); // cache for 5 minutes
+      await setJson(cacheKey, shaped, 300);
     } catch (err) {
       console.error("Redis set error for getAllTeams:", err);
     }
-    res.json(teams);
+
+    res.json(shaped);
   } catch (error) {
     console.error("Error fetching teams:", error);
     res.status(500).json({ msg: "Server error" });
@@ -94,22 +86,18 @@ export const getAllTeams = async (req: Request, res: Response) => {
 export const getTeamById = async (req: Request, res: Response) => {
   try {
     const { teamId } = req.params;
-    const userId = (req as any).user?._id; // Extract userId from authenticated user
+    const userId = (req as any).user?._id;
 
-    // Validate input
     if (!teamId) {
       return res.status(400).json({ msg: "Team ID is required" });
     }
-
     if (!userId) {
       return res
         .status(401)
         .json({ msg: "Unauthorized: User not authenticated" });
     }
 
-    // Find the team by teamId and userId (ensure the team belongs to the user)
-    const team = await TeamModel.findOne({ teamId, userId });
-
+    const team = await findTeamByTeamIdAndUser(teamId, userId);
     if (!team) {
       return res.status(404).json({ msg: "Team not found or not authorized" });
     }

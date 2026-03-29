@@ -2,13 +2,8 @@ import dotenv from "dotenv";
 dotenv.config();
 import cors from "cors";
 import express from "express";
-import mongoose from "mongoose";
 import { userRouter } from "./routers/userRouter";
-import { postRouter } from "./routers/postRouter";
-import { searchRouter } from "./routers/searchRouter";
-import { commentRouter } from "./routers/commentRouter";
 import s3Router from "./routers/s3Router";
-import chatRouter from "./routers/chatRouter";
 import { dubRouter } from "./routers/dubRouter";
 import paymentRouter from "./routers/paymentRouter";
 import { geminiRouter } from "./routers/geminiRouter";
@@ -17,22 +12,16 @@ import { chartRouter } from "./routers/chartRouter";
 import { dpsRouter } from "./routers/dpsRouter";
 import { createServer } from "http";
 import { Server } from "socket.io";
-import { registerChatHandlers } from "./socketHandlers/chatHandler";
 import passport from "./config/passport";
 import { isAuth } from "./utils";
+import pool from "./db/pool";
 
 export const userSocketMap = new Map<string, string>();
 
-const MONGODB_URI = process.env.MONGODB_URI || "";
-mongoose.set("strictQuery", true);
-mongoose
-  .connect(MONGODB_URI)
-  .then(() => {
-    console.log("connected to mongodb");
-  })
-  .catch(() => {
-    console.log("error mongodb");
-  });
+pool
+  .query("SELECT 1")
+  .then(() => console.log("pg pool ready"))
+  .catch(() => console.log("pg pool error"));
 
 const app = express();
 const httpServer = createServer(app);
@@ -55,7 +44,7 @@ app.use(
       "https://www.appq.online",
       "https://dub-app-eight.vercel.app",
     ],
-  })
+  }),
 );
 
 // Use raw body parser specifically for Paddle webhooks before the JSON parser
@@ -72,11 +61,7 @@ app.get("/", (req, res) => {
 });
 
 app.use("/api/users", userRouter);
-app.use("/api/posts", postRouter);
-app.use("/api/search", searchRouter);
-app.use("/api/comments", commentRouter);
 app.use("/api/s3", s3Router);
-app.use("/api/chat", chatRouter);
 app.use("/api/dub", dubRouter);
 app.use("/api", paymentRouter);
 app.use("/api/gemini", geminiRouter);
@@ -94,9 +79,6 @@ io.on("connection", (socket) => {
   socket.on("storeUser", (userName: string) => {
     userSocketMap.set(userName, socket.id);
   });
-
-  // Register chat handlers
-  registerChatHandlers(io, socket);
 
   socket.on("disconnect", () => {});
 });

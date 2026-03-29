@@ -1,13 +1,20 @@
 import { NextFunction, Request, Response } from "express";
 import jwt, { JwtPayload } from "jsonwebtoken";
-import { User, UserModel } from "./models/userModel";
-import { TeamModel } from "./models/teamModel";
 import {
   FREE_TIER_TEAM_LIMIT,
   FREE_TIER_MEMBER_LIMIT,
 } from "./constants/userConstants";
+import { findUserById } from "./db/queries/userQueries";
+import {
+  countTeamsByUser,
+  findTeamByTeamIdAndUser,
+} from "./db/queries/teamQueries";
 
-export const generateToken = (user: User) => {
+export const generateToken = (user: {
+  _id: string;
+  name: string;
+  email: string;
+}) => {
   const token = jwt.sign(
     {
       _id: user._id,
@@ -17,7 +24,7 @@ export const generateToken = (user: User) => {
     process.env.JWT_SECRET as string,
     {
       expiresIn: "30d",
-    }
+    },
   );
   return token;
 };
@@ -28,7 +35,7 @@ export const isAuth = (req: Request, res: Response, next: NextFunction) => {
     const token = authorization.slice(7, authorization.length); // Bearer xxxxx
     const decode = jwt.verify(
       token,
-      process.env.JWT_SECRET as string
+      process.env.JWT_SECRET as string,
     ) as JwtPayload & {
       _id: string;
       name: string;
@@ -46,29 +53,23 @@ export const isAuth = (req: Request, res: Response, next: NextFunction) => {
 export const checkTimeOffTeamLimit = async (
   req: Request,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
 ) => {
   try {
     const userId = (req as any).user?._id;
-
     if (!userId) {
       return res
         .status(401)
         .json({ msg: "Unauthorized: User not authenticated" });
     }
 
-    // Get user to check their timeOffAppTier
-    const user = await UserModel.findById(userId).exec();
+    const user = await findUserById(userId);
     if (!user) {
       return res.status(404).json({ msg: "User not found" });
     }
 
-    // If user has free tier (timeOffAppTier = 0), enforce team limit
-    if (user.timeOffAppTier === 0) {
-      // Count number of teams for this user
-      const teamCount = await TeamModel.countDocuments({ userId });
-
-      // Check if team count exceeds or equals FREE_TIER_TEAM_LIMIT
+    if (user.time_off_app_tier === 0) {
+      const teamCount = await countTeamsByUser(userId);
       if (teamCount >= FREE_TIER_TEAM_LIMIT) {
         return res.status(403).json({
           msg: `Free tier limit exceeded: Maximum ${FREE_TIER_TEAM_LIMIT} teams allowed. Upgrade to paid tier to create more teams.`,
@@ -86,7 +87,7 @@ export const checkTimeOffTeamLimit = async (
 export const checkTimeOffMemberLimit = async (
   req: Request,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
 ) => {
   try {
     const userId = (req as any).user?._id;
@@ -97,30 +98,23 @@ export const checkTimeOffMemberLimit = async (
         .status(401)
         .json({ msg: "Unauthorized: User not authenticated" });
     }
-
     if (!teamId) {
       return res.status(400).json({ msg: "Team ID is required" });
     }
 
-    // Get user to check their timeOffAppTier
-    const user = await UserModel.findById(userId).exec();
+    const user = await findUserById(userId);
     if (!user) {
       return res.status(404).json({ msg: "User not found" });
     }
 
-    // If user has free tier (timeOffAppTier = 0), enforce member limit
-    if (user.timeOffAppTier === 0) {
-      // Get the specific team to check member count
-      const team = await TeamModel.findOne({ teamId, userId }).exec();
-
+    if (user.time_off_app_tier === 0) {
+      const team = await findTeamByTeamIdAndUser(teamId, userId);
       if (!team) {
         return res
           .status(404)
           .json({ msg: "Team not found or not authorized" });
       }
-
-      // Check if team has more than FREE_TIER_MEMBER_LIMIT members
-      if (team.members && team.members.length >= FREE_TIER_MEMBER_LIMIT) {
+      if (team.members.length >= FREE_TIER_MEMBER_LIMIT) {
         return res.status(403).json({
           msg: `Free tier limit exceeded: Maximum ${FREE_TIER_MEMBER_LIMIT} members per team allowed. Upgrade to paid tier to add more members.`,
         });

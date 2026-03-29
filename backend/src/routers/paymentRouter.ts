@@ -1,6 +1,11 @@
 import { Router, Request, Response } from "express";
-import { UserModel } from "../models/userModel";
 import { Paddle } from "@paddle/paddle-node-sdk";
+import {
+  findUserById,
+  setChartsLimitUnlimited,
+  setDpsLimitUnlimited,
+  addSecondsLeft,
+} from "../db/queries/userQueries";
 
 interface PaddleRequest extends Request {
   rawBody?: string;
@@ -10,34 +15,10 @@ const router = Router();
 
 const paddle = new Paddle(process.env.PADDLE_API_KEY || "");
 
-// Payment status check endpoint
-// router.get("/payment-status", isAuth, async (req, res) => {
-//   try {
-//     const userId = (req as any).user._id; // From isAuth middleware
-
-//     const user = await UserModel.findById(userId).select(
-//       "isPremium paymentStatus paddleSubscriptionId"
-//     );
-
-//     if (!user) {
-//       return res.status(404).json({ error: "User not found" });
-//     }
-
-//     res.json({
-//       isPremium: user.isPremium,
-//       paymentStatus: user.paymentStatus,
-//       paddleSubscriptionId: user.paddleSubscriptionId,
-//     });
-//   } catch (error) {
-//     console.error("Error fetching payment status:", error);
-//     res.status(500).json({ error: "Server error" });
-//   }
-// });
-
 // Separate webhook handler to be used directly in the main server file
 export const handlePaddleWebhook = async (
   req: PaddleRequest,
-  res: Response
+  res: Response,
 ) => {
   try {
     // The raw body is already available as a string in req.body when using express.raw
@@ -64,11 +45,11 @@ export const handlePaddleWebhook = async (
     const eventData = await paddle.webhooks.unmarshal(
       rawBody,
       secret,
-      signature
+      signature,
     );
 
     console.log(
-      `Received Paddle event: ${eventData.eventType} at ${eventData.occurredAt}`
+      `Received Paddle event: ${eventData.eventType} at ${eventData.occurredAt}`,
     );
 
     // Process the event asynchronously (without blocking the response)
@@ -133,48 +114,14 @@ async function processPaddleEvent(eventData: any) {
 // Handler for subscription updates (activation or updates)
 async function handleSubscriptionUpdate(eventData: any) {
   const subscriptionId = eventData.data.id;
-  const customerId = eventData.data.customerId;
   const status = eventData.data.status;
-
-  // Find user by Paddle customer ID or subscription ID
-  const user = await UserModel.findOne({
-    $or: [
-      { paddleCustomerId: customerId },
-      { paddleSubscriptionId: subscriptionId },
-    ],
-  });
-
-  if (user) {
-    // Update user's subscription status
-    // user.paddleSubscriptionId = subscriptionId;
-    // user.isPremium = status === "active" || status === "trialing";
-    // user.paymentStatus = status;
-    await user.save();
-
-    console.log(`Updated user ${user._id} subscription status: ${status}`);
-  } else {
-    console.warn(
-      `User not found for Paddle customer ID: ${customerId} or subscription ID: ${subscriptionId}`
-    );
-  }
+  console.log(`Subscription ${subscriptionId} status: ${status}`);
 }
 
 // Handler for subscription cancellations
 async function handleSubscriptionCancellation(eventData: any) {
   const subscriptionId = eventData.data.id;
-
-  const user = await UserModel.findOne({
-    paddleSubscriptionId: subscriptionId,
-  });
-
-  if (user) {
-    // Update user's subscription status
-    // user.isPremium = false;
-    // user.paymentStatus = "cancelled";
-    await user.save();
-
-    console.log(`Cancelled subscription for user ${user._id}`);
-  }
+  console.log(`Subscription cancelled: ${subscriptionId}`);
 }
 
 // Handler for successful payments
@@ -183,31 +130,22 @@ async function handlePaymentSuccess(eventData: any) {
   const appName = customData?.appName;
   const userId = customData?.userId;
 
-  // Find user by _id and add appropriate benefits based on app name
-  const user = await UserModel.findById(userId);
+  const user = await findUserById(userId);
 
   if (user) {
     if (appName === "chart") {
-      // For chart app, set remainingChartsLimit to infinity
-      user.remainingChartsLimit = -1;
-      await user.save();
+      await setChartsLimitUnlimited(user.id);
       console.log(
-        `Set remaining charts limit to infinity for user ${user._id} (appName: ${appName})`
+        `Set remaining charts limit to unlimited for user ${user.id}`,
       );
     } else if (appName === "dps-comparator") {
-      // For dps-comparator app, set remainingDpsCalcLimit to infinity
-      user.remainingDpsCalcLimit = -1;
-      await user.save();
+      await setDpsLimitUnlimited(user.id);
       console.log(
-        `Set remaining DPS calculation limit to infinity for user ${user._id} (appName: ${appName})`
+        `Set remaining DPS calculation limit to unlimited for user ${user.id}`,
       );
     } else if (appName === "dub") {
-      // For dub app, add 15 minutes to their secondsLeft field
-      user.secondsLeft = (user.secondsLeft || 0) + 15 * 60;
-      await user.save();
-      console.log(
-        `Added 15 minutes to user ${user._id}, new total: ${user.secondsLeft} seconds (appName: ${appName})`
-      );
+      await addSecondsLeft(user.id, 15 * 60);
+      console.log(`Added 15 minutes to user ${user.id}`);
     } else {
       console.warn(`Unknown app name: ${appName} for user ${userId}`);
     }
@@ -220,17 +158,9 @@ async function handlePaymentSuccess(eventData: any) {
 async function handlePaymentFailure(eventData: any) {
   const transactionId = eventData.data.id;
   const customerId = eventData.data.customerId;
-
-  const user = await UserModel.findOne({ paddleCustomerId: customerId });
-
-  if (user) {
-    // user.paymentStatus = "failed";
-    await user.save();
-
-    console.log(
-      `Payment failed for user ${user._id}, transaction: ${transactionId}`
-    );
-  }
+  console.log(
+    `Payment failed, transaction: ${transactionId}, customer: ${customerId}`,
+  );
 }
 
 export default router;

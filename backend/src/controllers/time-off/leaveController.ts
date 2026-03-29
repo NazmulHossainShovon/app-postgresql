@@ -1,66 +1,62 @@
-import { Request, Response } from 'express';
-import { TeamModel } from '../../models/teamModel';
+import { Request, Response } from "express";
+import {
+  findTeamByTeamIdAndUser,
+  findMemberByEmployeeId,
+  addLeaveDates,
+  getMembersWithLeaves,
+} from "../../db/queries/teamQueries";
 
 export const submitEmployeeLeave = async (req: Request, res: Response) => {
   try {
     const { teamId } = req.params;
     const { employeeId, startDate, endDate } = req.body;
-    const userId = (req as any).user?._id; // Extract userId from authenticated user
+    const userId = (req as any).user?._id;
 
-    // Validate input
     if (!employeeId || !startDate || !endDate) {
-      return res.status(400).json({ msg: 'Missing required fields: employeeId, startDate, endDate' });
+      return res
+        .status(400)
+        .json({
+          msg: "Missing required fields: employeeId, startDate, endDate",
+        });
     }
-
     if (!userId) {
-      return res.status(401).json({ msg: "Unauthorized: User not authenticated" });
+      return res
+        .status(401)
+        .json({ msg: "Unauthorized: User not authenticated" });
     }
 
     const start = new Date(startDate);
     const end = new Date(endDate);
-
-    // Validate dates
     if (start > end) {
-      return res.status(400).json({ msg: 'Start date must be before end date' });
+      return res
+        .status(400)
+        .json({ msg: "Start date must be before end date" });
     }
 
-    // Fetch team belonging to the user
-    const team = await TeamModel.findOne({ teamId, userId });
+    const team = await findTeamByTeamIdAndUser(teamId, userId);
     if (!team) {
-      return res.status(404).json({ msg: 'Team not found or not authorized' });
+      return res.status(404).json({ msg: "Team not found or not authorized" });
     }
 
-    // Find the target employee
-    const targetEmployee = team.members.find((member: any) => member.employeeId === employeeId);
-    if (!targetEmployee) {
-      return res.status(404).json({ msg: 'Employee not found in team' });
+    const member = await findMemberByEmployeeId(team.id, employeeId);
+    if (!member) {
+      return res.status(404).json({ msg: "Employee not found in team" });
     }
 
-    // Add the leave dates to the employee's leaveDates array
-    const currentDate = new Date(start);
-    while (currentDate <= end) {
-      const dateStr = currentDate.toISOString().split('T')[0]; // Convert to YYYY-MM-DD format
-
-      // Check if the date is already in the leaveDates array
-      const dateExists = targetEmployee.leaveDates.some((leaveDate: Date) =>
-        new Date(leaveDate).toISOString().split('T')[0] === dateStr
-      );
-
-      if (!dateExists) {
-        // Add the date to the leaveDates array if it's not already there
-        targetEmployee.leaveDates.push(new Date(currentDate));
-      }
-
-      currentDate.setDate(currentDate.getDate() + 1);
+    // Build date list
+    const dates: string[] = [];
+    const cur = new Date(start);
+    while (cur <= end) {
+      dates.push(cur.toISOString().split("T")[0]);
+      cur.setDate(cur.getDate() + 1);
     }
 
-    // Save the updated team
-    await team.save();
+    await addLeaveDates(member.id, dates);
 
-    res.json({ msg: 'Leave dates added successfully' });
+    res.json({ msg: "Leave dates added successfully" });
   } catch (error) {
-    console.error('Error submitting employee leave:', error);
-    res.status(500).json({ msg: 'Server error' });
+    console.error("Error submitting employee leave:", error);
+    res.status(500).json({ msg: "Server error" });
   }
 };
 
@@ -82,60 +78,52 @@ export interface CoverageDayDetail {
 export const getTeamCoverage = async (req: Request, res: Response) => {
   try {
     const { teamId } = req.params;
-    const userId = (req as any).user?._id; // Extract userId from authenticated user
+    const userId = (req as any).user?._id;
 
     if (!userId) {
-      return res.status(401).json({ msg: "Unauthorized: User not authenticated" });
+      return res
+        .status(401)
+        .json({ msg: "Unauthorized: User not authenticated" });
     }
 
-    // Fetch team belonging to the user
-    const team = await TeamModel.findOne({ teamId, userId });
+    const team = await findTeamByTeamIdAndUser(teamId, userId);
     if (!team) {
-      return res.status(404).json({ msg: 'Team not found or not authorized' });
+      return res.status(404).json({ msg: "Team not found or not authorized" });
     }
 
-    // Calculate coverage for next 10 days starting from tomorrow
+    const members = await getMembersWithLeaves(team.id);
+
     const coverage: CoverageDayDetail[] = [];
     const today = new Date();
-    today.setDate(today.getDate() + 1); // Start from tomorrow
+    today.setDate(today.getDate() + 1); // start from tomorrow
 
     for (let i = 0; i < 10; i++) {
       const currentDate = new Date(today);
       currentDate.setDate(today.getDate() + i);
+      const dateStr = currentDate.toISOString().split("T")[0];
 
-      const dateStr = currentDate.toISOString().split('T')[0]; // YYYY-MM-DD format
+      const employees: EmployeeStatus[] = members.map((m) => ({
+        employeeId: m.employee_id,
+        name: m.name,
+        role: m.role,
+        isAvailable: !m.leave_dates.includes(dateStr),
+      }));
 
-      // Calculate employee availability for this date
-      const employees: EmployeeStatus[] = team.members.map((member: any) => {
-        // Check if the member has a leave date that matches the current date
-        const isOnLeave = member.leaveDates.some((leaveDate: Date) =>
-          new Date(leaveDate).toISOString().split('T')[0] === dateStr
-        );
-
-        return {
-          employeeId: member.employeeId,
-          name: member.name,
-          role: member.role,
-          isAvailable: !isOnLeave
-        };
-      });
-
-      const availableCount = employees.filter(emp => emp.isAvailable).length;
-      const totalMembers = team.members.length;
-      const isGap = availableCount < (totalMembers * 0.5); // Less than 50% availability
+      const availableCount = employees.filter((e) => e.isAvailable).length;
+      const totalMembers = members.length;
 
       coverage.push({
         date: currentDate,
         availableCount,
-        isGap,
+        isGap: availableCount < totalMembers * 0.5,
         totalMembers,
-        employees
+        employees,
       });
     }
 
     res.json({ coverage });
   } catch (error) {
-    console.error('Error getting team coverage:', error);
-    res.status(500).json({ msg: 'Server error' });
+    console.error("Error getting team coverage:", error);
+    res.status(500).json({ msg: "Server error" });
   }
 };

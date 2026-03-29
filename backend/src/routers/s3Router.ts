@@ -4,7 +4,8 @@ import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 import crypto from "crypto";
 import { promisify } from "util";
 import { isAuth } from "../utils";
-import { UserModel } from "../models/userModel";
+import { findUserById } from "../db/queries/userQueries";
+import pool from "../db/pool";
 
 const randomBytes = promisify(crypto.randomBytes);
 
@@ -58,16 +59,16 @@ s3Router.get("/signed-url", isAuth, async (req, res) => {
     // Get the current user
     // Cast request to any to access user property from auth middleware
     const reqWithUser = req as any;
-    const user = await UserModel.findById(reqWithUser.user._id);
+    const user = await findUserById(reqWithUser.user._id);
     if (!user) {
       return res.status(404).send({ message: "User not found" });
     }
 
     // Check if user has enough seconds left
-    if (!user.secondsLeft || user.secondsLeft < videoDurationNum) {
+    if (!user.seconds_left || user.seconds_left < videoDurationNum) {
       return res.status(400).send({
         message: `Not enough video seconds remaining. Required: ${videoDurationNum}s, Available: ${
-          user.secondsLeft || 0
+          user.seconds_left || 0
         }s. Go to Pricing to purchase more.`,
       });
     }
@@ -94,14 +95,16 @@ s3Router.get("/signed-url", isAuth, async (req, res) => {
       // Get the current user
       // Cast request to any to access user property from auth middleware
       const reqWithUser = req as any;
-      const user = await UserModel.findById(reqWithUser.user._id);
+      const user = await findUserById(reqWithUser.user._id);
       if (!user) {
         return res.status(404).send({ message: "User not found" });
       }
 
-      user.secondsLeft = (user.secondsLeft || 0) - videoDurationNum;
-      await user.save();
-      updatedSecondsLeft = user.secondsLeft;
+      await pool.query(
+        "UPDATE users SET seconds_left = seconds_left - $1, updated_at = NOW() WHERE id = $2",
+        [videoDurationNum, user.id],
+      );
+      updatedSecondsLeft = user.seconds_left - videoDurationNum;
     }
   }
 
