@@ -1,5 +1,4 @@
 import { Request, Response } from "express";
-import { getJson, setJson, delKey } from "../../utils/redis";
 import {
   createTeam as dbCreateTeam,
   findTeamsByUser,
@@ -30,12 +29,6 @@ export const createTeam = async (req: Request, res: Response) => {
 
     const newTeam = await dbCreateTeam(teamId, userId);
 
-    try {
-      await delKey(`timeoff:teams:${userId}`);
-    } catch (err) {
-      console.error("Redis del error after createTeam:", err);
-    }
-
     res.status(201).json({
       msg: "Team created successfully",
       team: {
@@ -59,22 +52,8 @@ export const getAllTeams = async (req: Request, res: Response) => {
         .json({ msg: "Unauthorized: User not authenticated" });
     }
 
-    const cacheKey = `timeoff:teams:${userId}`;
-    try {
-      const cached = await getJson(cacheKey);
-      if (cached) return res.json(cached);
-    } catch (err) {
-      console.error("Redis get error for getAllTeams:", err);
-    }
-
     const teams = await findTeamsByUser(userId);
     const shaped = teams.map((t) => ({ _id: t.id, teamId: t.team_id }));
-
-    try {
-      await setJson(cacheKey, shaped, 300);
-    } catch (err) {
-      console.error("Redis set error for getAllTeams:", err);
-    }
 
     res.json(shaped);
   } catch (error) {
